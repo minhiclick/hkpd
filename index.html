@@ -155,6 +155,9 @@ textarea{min-height:130px;resize:vertical;font-family:var(--font-num);font-size:
 .gtitle h3{font-size:16px}
 .iconbtn{border:0;background:none;color:var(--muted);padding:4px 8px;border-radius:6px;font-size:13px}
 .iconbtn:hover{color:var(--loss);background:var(--surface-2)}
+.iconbtn.edit:hover{color:var(--accent,var(--text));}
+tr.editing td{background:var(--surface-2)}
+tr.editing input{width:100%;min-width:0}
 details.settings{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 18px}
 details.settings summary{cursor:pointer;font-weight:700}
 .sgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}
@@ -234,10 +237,11 @@ details.settings summary{cursor:pointer;font-weight:700}
       <label class="field">Số ván thi đấu (hệ Thụy Sĩ)<input id="sRounds" type="number" min="1" max="11"></label>
       <label class="field">Thứ tự chỉ số phụ khi bằng điểm
         <select id="sTb">
+          <option value="C">BH cắt 1 → Buchholz → Số ván thắng → Đối đầu → Số ván cầm Đen (theo Điều lệ)</option>
           <option value="A">Buchholz → Buchholz cắt 1 → Số ván thắng → Số ván cầm Đen</option>
           <option value="B">Buchholz cắt 1 → Buchholz → Số ván thắng → Số ván cầm Đen</option>
         </select></label>
-      <label class="check"><input type="checkbox" id="sAvoid"> Tránh hai VĐV cùng lớp gặp nhau (cả giải, khi còn cách ghép khác)</label>
+      <label class="check"><input type="checkbox" id="sAvoid"> Tránh hai VĐV cùng lớp gặp nhau trong <input id="sAvoidN" type="number" min="1" max="11" style="width:56px;display:inline-block;padding:2px 6px"> ván đầu (khi còn cách ghép khác)</label>
     </div>
     <div class="actions" style="margin-top:14px">
       <button class="btn" data-act="backup">Sao lưu dữ liệu (.json)</button>
@@ -311,9 +315,10 @@ function sexOf(v,def){const s=deacc(v);if(!s)return def;if(s.startsWith('nu')||s
 const keyOf=p=>{const g=gradeOf(p.cls),b=g&&bracketOf(g);return b?p.sex+'-'+b:null};
 
 /* ---------- state ---------- */
-function blank(lv){return{v:1,sample:false,info:{name:'Hội khỏe Phù Đổng cấp trường – Môn Cờ vua',unit:'Trường THCS Phú Bài',year:'2026 – 2027',rounds:7,tb:'A',avoidClass:true,level:lv||'THCS'},players:[],groups:{}}}
+function blank(lv){return{v:1,sample:false,info:{name:'Hội khỏe Phù Đổng cấp trường – Môn Cờ vua',unit:'Trường THCS Phú Bài',year:'2026 – 2027',rounds:7,tb:'C',avoidClass:true,avoidRounds:3,tbv:2,level:lv||'THCS'},players:[],groups:{}}}
 let S=null;
 let ui={view:'group',gkey:'Nam-6',tab:'r',ri:null};
+let editId=null, fixR=null; /* fixR: vòng cũ đang mở khóa để sửa kết quả {k,ri} */ /* VĐV đang sửa tên (không lưu vào bộ nhớ) */
 const G=k=>S.groups[k]||(S.groups[k]={seed:{},rounds:[],coin:0});
 const playersIn=k=>S.players.filter(p=>keyOf(p)===k);
 const P=id=>S.players.find(p=>p.id===id);
@@ -342,16 +347,35 @@ function stats(k,upto){
   Object.values(st).forEach(s=>{const os=s.opps.map(o=>st[o]?st[o].score:0);s.bh=os.reduce((a,b)=>a+b,0);s.cut1=os.length>1?s.bh-Math.min(...os):s.bh});
   return st;
 }
-const TB={A:['bh','cut1','wins','blacks'],B:['cut1','bh','wins','blacks']};
-const TBL={bh:'Buchholz',cut1:'BH cắt 1',wins:'Ván thắng',blacks:'Ván cầm Đen'};
+const TB={C:['cut1','bh','wins','h2h','blacks'],A:['bh','cut1','wins','blacks'],B:['cut1','bh','wins','blacks']};
+const TBL={bh:'Buchholz',cut1:'BH cắt 1',wins:'Ván thắng',h2h:'Đối đầu',blacks:'Ván cầm Đen'};
+const tbv=(x,t)=>t==='h2h'?x.h2h:x.s[t];               /* giá trị chỉ số phụ của một dòng xếp hạng */
+const tbf=(x,t)=>{const v=tbv(x,t);return v==null?'–':fmt(v)};
+/* Điểm đối đầu trong nhóm VĐV đang bằng nhau: chỉ xét khi mọi cặp trong nhóm đã gặp nhau (nhóm 2 người: đã gặp nhau) */
+function h2hOf(k,grp){
+  const ids=new Set(grp.map(x=>x.p.id)),pts={},met=new Set();grp.forEach(x=>pts[x.p.id]=0);
+  G(k).rounds.forEach(r=>r.pairs.forEach(x=>{if(!ids.has(x.w)||!ids.has(x.b))return;met.add([x.w,x.b].sort().join('|'));
+    const v=x.r?RES[x.r]:null;if(v){pts[x.w]+=v[0];pts[x.b]+=v[1]}}));
+  const n=grp.length,all=met.size>=n*(n-1)/2;
+  grp.forEach(x=>x.h2h=all?pts[x.p.id]:null);
+}
 function standings(k){
-  const st=stats(k),g=G(k),tb=TB[S.info.tb]||TB.A;
-  const arr=bySeed(k).map(p=>({p,s:st[p.id]})).sort((x,y)=>{
-    if(y.s.score!==x.s.score)return y.s.score-x.s.score;
-    for(const t of tb){if(y.s[t]!==x.s[t])return y.s[t]-x.s[t]}
-    return g.seed[x.p.id]-g.seed[y.p.id]});
-  arr.forEach((x,i)=>{const prev=arr[i-1];x.rank=(prev&&prev.s.score===x.s.score&&tb.every(t=>prev.s[t]===x.s[t]))?prev.rank:i+1});
-  return arr;
+  const st=stats(k),g=G(k),tb=TB[S.info.tb]||TB.C;
+  const arr=bySeed(k).map(p=>({p,s:st[p.id],h2h:null}));
+  const eq=(a,b,t)=>(tbv(a,t)??-1)===(tbv(b,t)??-1);
+  const groupBy=(list,t)=>{const out=[];list.forEach(x=>{const last=out[out.length-1];if(last&&eq(last[0],x,t))last.push(x);else out.push([x])});return out};
+  /* xếp lần lượt theo từng chỉ số; đối đầu tính riêng trong từng nhóm đang bằng nhau */
+  const refine=(list,i)=>{
+    if(list.length<2)return list;
+    if(i>=tb.length)return list.sort((a,b)=>g.seed[a.p.id]-g.seed[b.p.id]);
+    const t=tb[i];if(t==='h2h')h2hOf(k,list);
+    list.sort((a,b)=>(tbv(b,t)??-1)-(tbv(a,t)??-1));
+    return groupBy(list,t).flatMap(gr=>refine(gr,i+1));
+  };
+  arr.sort((a,b)=>b.s.score-a.s.score);
+  const res=[];groupBy(arr,'score').forEach(gr=>{res.push(...refine(gr,0))});
+  res.forEach((x,i)=>{const prev=res[i-1];x.rank=(prev&&prev.s.score===x.s.score&&tb.every(t=>eq(prev,x,t)))?prev.rank:i+1});
+  return res;
 }
 
 /* ---------- draw & pairing ---------- */
@@ -389,7 +413,7 @@ function pairNext(k){
     }
     return rec(list);
   }
-  const av=!!S.info.avoidClass;
+  const av=!!S.info.avoidClass&&R<=(S.info.avoidRounds??3); /* Điều lệ: cùng lớp không gặp nhau trong 3 ván đầu */
   // Thứ tự nới lỏng: (1) đủ mọi ràng buộc → (2) cho cùng lớp gặp nhau → (3) bỏ ràng buộc màu → (4) cho gặp lại
   const opts=[{cls:av,color:true,soft:av},{cls:false,color:true,soft:av},{cls:false,color:false,soft:av},{cls:false,color:false,rematch:true}];
   let byeOrder=[null];
@@ -438,7 +462,7 @@ function makeSample(info){
   const dNu=['Thị','Ngọc','Khánh','Bảo','Minh','Thu','Gia','Hoài','Thanh','Mai'];
   const tNu=['An','Châu','Hà','Linh','Ngân','Nhi','Thảo','Trâm','Uyên','Vy','My','Hân','Quỳnh','Trang','Yến','Diệp'];
   const pick=a=>a[Math.floor(rnd()*a.length)];
-  S=blank();if(info)S.info=info;S.sample=true;setLevel(S.info.level);
+  S=blank();if(info)S.info=info.tbv?info:Object.assign({},info,{tb:'C',avoidRounds:info.avoidRounds??3,tbv:2});S.sample=true;setLevel(S.info.level);
   // mỗi lớp 2 nam, 2 nữ; THCS giữ quy mô 38 lớp, tiểu học mỗi khối 3 lớp
   const nCls={2:3,3:3,4:3,5:3,6:10,7:9,8:9,9:10};
   const first=GKEYS[0],second='Nữ-'+BRS[0];
@@ -459,7 +483,7 @@ function load(){
   let sampleLv=null;
   try{const s=JSON.parse(localStorage.getItem(KEY)||'null');
     if(s&&s.v===1&&Array.isArray(s.players)){if(!s.sample)S=s;else if(s.info)sampleLv=s.info}}catch(e){}
-  if(S){if(!LEVELS[S.info.level])S.info.level='THCS';setLevel(S.info.level)} // dữ liệu cũ (chưa có cấp học) = THCS
+  if(S){if(!LEVELS[S.info.level])S.info.level='THCS';if(!S.info.tbv){S.info.tb='C';S.info.avoidRounds=S.info.avoidRounds??3;S.info.tbv=2}setLevel(S.info.level)} // dữ liệu cũ (chưa có cấp học) = THCS
   else makeSample(sampleLv&&LEVELS[sampleLv.level]?sampleLv:null);
   try{const u=JSON.parse(localStorage.getItem(KEY+'-ui')||'null');if(u&&typeof u==='object')ui=Object.assign(ui,u)}catch(e){}
   if(!GKEYS.includes(ui.gkey))ui.gkey=GKEYS[0];
@@ -482,9 +506,12 @@ function parseRows(rows,defSex){
   rows=rows.map(r=>(r||[]).map(c=>String(c??'').trim())).filter(r=>r.some(c=>c));
   if(!rows.length)return[];
   let iName=0,iCls=1,iSex=2,start=0;
-  const h=rows[0].map(deacc);
+  /* dòng tiêu đề cột có thể nằm dưới vài dòng tên trường, tên giải (như file mẫu) */
+  let hi=rows.slice(0,10).findIndex(r=>{const d=r.map(deacc);return d.some(c=>c.length<25&&/ten/.test(c))&&d.some(c=>c.length<25&&/lop/.test(c))});
+  if(hi<0)hi=0;
+  const h=rows[hi].map(deacc);
   if(h.some(c=>/(^|\s)ten|lop|gioi/.test(c))){
-    start=1;
+    start=hi+1;
     const a=h.findIndex(c=>/ho.*ten|^ten|^ho ten/.test(c)),b=h.findIndex(c=>/lop/.test(c)),c=h.findIndex(c=>/gioi|nam.?nu|phai/.test(c));
     iName=a>=0?a:0;iCls=b>=0?b:1;iSex=c;
   }
@@ -534,7 +561,7 @@ function crossTxt(c,g){if(!c)return'';if(c.bye)return'Miễn 1';const o=G(g).see
 
 function groupAOA(k){
   const g=G(k),rows=[];
-  rows.push([S.info.name.toUpperCase()]);rows.push(['Bảng: '+gname(k)]);rows.push([]);
+  rows.push([S.info.unit.toUpperCase()+' – BAN TỔ CHỨC HỘI KHỎE PHÙ ĐỔNG']);rows.push([S.info.name.toUpperCase()+' – NĂM HỌC '+S.info.year]);rows.push(['Bảng: '+gname(k)]);rows.push([]);
   rows.push(['DANH SÁCH BỐC THĂM MÃ SỐ']);rows.push(['Mã số','Họ và tên','Lớp']);
   const list=drawn(k)?bySeed(k):playersIn(k);
   list.forEach(p=>rows.push([g.seed[p.id]||'',p.name,p.cls]));
@@ -547,10 +574,37 @@ function groupAOA(k){
     const tb=TB[S.info.tb]||TB.A;
     rows.push([]);rows.push(['XẾP HẠNG']);
     rows.push(['Hạng','Mã','Họ và tên','Lớp',...g.rounds.map((_,i)=>'V'+(i+1)),'Điểm',...tb.map(t=>TBL[t])]);
-    standings(k).forEach(x=>rows.push([x.rank,g.seed[x.p.id],x.p.name+(x.p.out?' (rút)':''),x.p.cls,...g.rounds.map((_,i)=>crossTxt(x.s.cross[i],k)),x.s.score,...tb.map(t=>x.s[t])]));
+    standings(k).forEach(x=>rows.push([x.rank,g.seed[x.p.id],x.p.name+(x.p.out?' (rút)':''),x.p.cls,...g.rounds.map((_,i)=>crossTxt(x.s.cross[i],k)),x.s.score,...tb.map(t=>tbv(x,t)??'')]));
   }
   rows.push([]);rows.push(['© 2026 Ngô Hoàng Giang. Bản quyền phần mềm thuộc về tác giả.']);
   return rows;
+}
+function exportTemplate(){
+  const L=lvl(),gs=GRADES,eg=[[gs[0]+'/1','Nam'],[gs[0]+'/1','Nữ'],[gs[gs.length-1]+'/2','Nam'],[gs[gs.length-1]+'/2','Nữ']];
+  const exNames=['Nguyễn Văn An','Trần Thị Bình','Lê Minh Châu','Phạm Ngọc Diệp'];
+  const head=[[S.info.unit.toUpperCase()],['DANH SÁCH VẬN ĐỘNG VIÊN – '+S.info.name.toUpperCase()+' – NĂM HỌC '+S.info.year],
+    ['Điền từ dòng số 5. Mỗi VĐV một dòng; Lớp ghi như '+L.eg+'; Giới tính ghi Nam hoặc Nữ. Không đổi tên các cột ở dòng 4.'],
+    ['STT','Họ và tên','Lớp','Giới tính']];
+  const fn='Mau_danh_sach_VDV_Co_vua';
+  if(typeof XLSX==='undefined'){ /* không có mạng: xuất CSV mở được bằng Excel */
+    const rows=[['STT','Họ và tên','Lớp','Giới tính'],...Array.from({length:60},(_,i)=>[i+1,'','',''])];
+    offer(fn+'.csv',new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')],{type:'text/csv'}));return}
+  const wb=XLSX.utils.book_new();wb.Props={Title:'Mẫu danh sách VĐV Cờ vua',Author:'Ngô Hoàng Giang'};
+  const n=80;
+  const ws=XLSX.utils.aoa_to_sheet([...head,...Array.from({length:n},(_,i)=>[i+1,'','',''])]);
+  ws['!cols']=[{wch:6},{wch:32},{wch:10},{wch:11}];
+  ws['!merges']=[{s:{r:0,c:0},e:{r:0,c:3}},{s:{r:1,c:0},e:{r:1,c:3}},{s:{r:2,c:0},e:{r:2,c:3}}];
+  XLSX.utils.book_append_sheet(wb,ws,'Danh sách VĐV');
+  const guide=[['HƯỚNG DẪN ĐIỀN DANH SÁCH'],[],
+    ['1. Điền ở sheet “Danh sách VĐV”, bắt đầu từ dòng 5. Có thể dán thẳng từ danh sách lớp.'],
+    ['2. Cột Lớp: ghi tên lớp có số khối, ví dụ '+L.eg+'. Phần mềm lấy chữ số đầu tiên làm khối.'],
+    ['3. Cột Giới tính: ghi Nam hoặc Nữ. Mỗi giới tính thi đấu bảng riêng.'],
+    ['4. Cấp học đang chọn: '+L.label+'. Các bảng thi đấu: '+BRS.map(blabel).join('; ')+'.'],
+    ['5. Lưu file, vào phần mềm bấm “Chọn tệp” để nhập. Tên trùng (cùng lớp, cùng giới tính) sẽ tự bỏ qua.'],
+    [],['VÍ DỤ (không điền vào sheet này)'],['STT','Họ và tên','Lớp','Giới tính'],...eg.map((e,i)=>[i+1,exNames[i],e[0],e[1]])];
+  const wg=XLSX.utils.aoa_to_sheet(guide);wg['!cols']=[{wch:6},{wch:32},{wch:10},{wch:11}];
+  XLSX.utils.book_append_sheet(wb,wg,'Hướng dẫn');
+  offer(fn+'.xlsx',XLSX.write(wb,{bookType:'xlsx',type:'array'}));
 }
 function exportXlsx(){
   if(typeof XLSX==='undefined'){toast('Chưa tải được thư viện Excel, kiểm tra kết nối mạng rồi thử lại.');return}
@@ -564,43 +618,63 @@ function exportXlsx(){
   offer('Boc_tham_Co_vua_HKPD.xlsx',buf);
 }
 function printDoc(title,sub,body,landscape){
+  /* Thể thức theo Nghị định 30/2020: tên cơ quan (trái) – Quốc hiệu, Tiêu ngữ (phải); Times New Roman */
+  const fs=landscape?'10.5pt':'12.5pt',pd=landscape?'2px 4px':'3px 5px',mg=landscape?'8mm 12mm 8mm 15mm':'15mm 15mm 15mm 20mm';
   return '<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>'+esc(title)+'</title><style>'+
-  '@page{size:A4'+(landscape?' landscape':'')+';margin:15mm 15mm 15mm 20mm}body{font-family:"Times New Roman",Times,serif;font-size:13pt;color:#000;margin:0}'+
-  '.hd{display:flex;justify-content:space-between;text-align:center;gap:16px}.hd div{flex:1}.b{font-weight:bold}'+
-  'h1{font-size:15pt;text-align:center;margin:20px 0 2px}.sub{text-align:center;font-style:italic;margin-bottom:12px}'+
-  'table{width:100%;border-collapse:collapse}th,td{border:1px solid #000;padding:4px 6px;font-size:12pt}th{background:#eee}.c{text-align:center}'+
-  '.date{text-align:right;font-style:italic;margin-top:14px}.sign{display:flex;justify-content:space-between;margin-top:6px;text-align:center}.sign div{width:45%;font-weight:bold;min-height:90px}'+
-  '.note{font-size:11pt;margin-top:6px}@media screen{body{max-width:800px;margin:20px auto;padding:0 16px}}'+
-  '</style></head><body><div class="hd"><div>'+esc(S.info.unit.toUpperCase())+'<br><span class="b">BAN TỔ CHỨC HỘI KHỎE PHÙ ĐỔNG</span></div><div class="b">'+esc(S.info.name.toUpperCase())+'<br><span style="font-weight:normal">Năm học '+esc(S.info.year)+'</span></div></div>'+
-  '<h1>'+esc(title)+'</h1><div class="sub">'+esc(sub)+'</div>'+body+
-  '<div class="date">.................., ngày ...... tháng ...... năm 20......</div><div class="sign"><div>TRỌNG TÀI CHÍNH</div><div>TRƯỞNG BAN TỔ CHỨC</div></div><div style="margin-top:24px;text-align:center;font-size:10pt;font-style:italic;color:#444">Lập bằng Phần mềm Bốc thăm &amp; Ghép cặp Cờ vua – © 2026 Ngô Hoàng Giang. Bản quyền phần mềm thuộc về tác giả.</div></body></html>';
+  '@page{size:A4'+(landscape?' landscape':'')+';margin:'+mg+'}.note{margin-top:3px}body{font-family:"Times New Roman",Times,serif;font-size:13pt;color:#000;margin:0}'+
+  '.hd{display:flex;justify-content:space-between;text-align:center;gap:10px;line-height:1.3;font-size:12pt}.hd .l{flex:0 0 46%}.hd .r{flex:0 0 52%}.hd .b{white-space:nowrap}.b{font-weight:bold}'+
+  '.ul{display:inline-block;border-bottom:1px solid #000;padding-bottom:2px}'+
+  'h1{font-size:14pt;text-align:center;margin:'+(landscape?'10px':'18px')+' 0 2px}.gn{text-align:center;font-weight:bold;font-size:13pt}.sub{text-align:center;font-style:italic;margin:2px 0 10px}'+
+  'table{width:100%;border-collapse:collapse}th,td{border:1px solid #000;padding:'+pd+';font-size:'+fs+';line-height:'+(landscape?'1.15':'1.3')+'}th{background:#eee;font-weight:bold}.c{text-align:center}'+
+  'thead{display:table-header-group}tr{page-break-inside:avoid;break-inside:avoid}.nw{white-space:nowrap}'+
+  '.foot{page-break-inside:avoid;break-inside:avoid}.date{text-align:right;font-style:italic;margin-top:'+(landscape?'6px':'12px')+'}'+
+  '.sign{display:flex;justify-content:space-between;margin-top:4px;text-align:center}.sign div{width:45%;font-weight:bold;min-height:'+(landscape?'48px':'100px')+'}.sign i{display:block;font-weight:normal;font-size:12pt}'+
+  '.note{font-size:11pt;margin-top:6px}.cr{margin-top:'+(landscape?'4px':'18px')+';text-align:center;font-size:9.5pt;font-style:italic;color:#444}'+
+  '@media screen{body{max-width:'+(landscape?'1050':'800')+'px;margin:20px auto;padding:0 16px}}'+
+  '</style></head><body><div class="hd"><div class="l">'+esc(S.info.unit.toUpperCase())+'<br><span class="b ul">BAN TỔ CHỨC HỘI KHỎE PHÙ ĐỔNG</span></div>'+
+  '<div class="r"><span class="b">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</span><br><span class="b ul">Độc lập – Tự do – Hạnh phúc</span></div></div>'+
+  '<h1>'+esc(title)+'</h1><div class="gn">'+esc(S.info.name.toUpperCase())+' – NĂM HỌC '+esc(S.info.year)+'</div><div class="sub">'+esc(sub)+'</div>'+body+
+  '<div class="foot"><div class="date">................, ngày ...... tháng ...... năm '+new Date().getFullYear()+'</div><div class="sign"><div>TRỌNG TÀI CHÍNH<i>(Ký, ghi rõ họ tên)</i></div><div>TRƯỞNG BAN TỔ CHỨC<i>(Ký, ghi rõ họ tên)</i></div></div></div>'+
+  '<div class="cr">Lập bằng Phần mềm Bốc thăm &amp; Ghép cặp Cờ vua – © 2026 Ngô Hoàng Giang. Bản quyền phần mềm thuộc về tác giả.</div></body></html>';
 }
 function exportPrint(){
   const k=ui.gkey,g=G(k);let title,sub=gname(k),body,fn;
   if(ui.tab==='draw'){
     if(!drawn(k)){toast('Bảng này chưa bốc thăm.');return}
     title='DANH SÁCH BỐC THĂM MÃ SỐ';fn='Boc_tham_'+k;
-    body='<table><tr><th>Mã số</th><th>Họ và tên</th><th>Lớp</th><th>Ghi chú</th></tr>'+bySeed(k).map(p=>'<tr><td class="c">'+pad(g.seed[p.id])+'</td><td>'+esc(p.name)+'</td><td class="c">'+esc(p.cls)+'</td><td></td></tr>').join('')+'</table>';
+    body='<table><thead><tr><th style="width:12%">Mã số</th><th>Họ và tên</th><th style="width:14%">Lớp</th><th style="width:28%">Ghi chú</th></tr></thead><tbody>'+bySeed(k).map(p=>'<tr><td class="c">'+pad(g.seed[p.id])+'</td><td>'+esc(p.name)+'</td><td class="c">'+esc(p.cls)+'</td><td>'+(p.out?'Rút khỏi giải':'')+'</td></tr>').join('')+'</tbody></table>';
   }else if(ui.tab==='r'){
     const ri=curRound(k);if(ri<0){toast('Bảng này chưa ghép cặp.');return}
     const r=g.rounds[ri],st=stats(k,ri);
     title='BIÊN BẢN GHÉP CẶP VÒNG '+(ri+1);fn='Vong_'+(ri+1)+'_'+k;
-    body='<table><tr><th>Bàn</th><th>Mã</th><th>Quân Trắng</th><th>Điểm</th><th>Kết quả</th><th>Điểm</th><th>Mã</th><th>Quân Đen</th></tr>'+
-      r.pairs.map((x,i)=>'<tr><td class="c">'+(i+1)+'</td><td class="c">'+pad(g.seed[x.w])+'</td><td>'+esc(P(x.w).name)+' ('+esc(P(x.w).cls)+')</td><td class="c">'+fmt(st[x.w].score)+'</td><td class="c">'+(x.r?RESL[x.r]:'&nbsp;')+'</td><td class="c">'+fmt(st[x.b].score)+'</td><td class="c">'+pad(g.seed[x.b])+'</td><td>'+esc(P(x.b).name)+' ('+esc(P(x.b).cls)+')</td></tr>').join('')+'</table>'+
+    body='<table><thead><tr><th>Bàn</th><th>Mã</th><th>Quân Trắng</th><th>Điểm</th><th>Kết quả</th><th>Điểm</th><th>Mã</th><th>Quân Đen</th></tr></thead><tbody>'+
+      r.pairs.map((x,i)=>'<tr><td class="c">'+(i+1)+'</td><td class="c">'+pad(g.seed[x.w])+'</td><td>'+esc(P(x.w).name)+' ('+esc(P(x.w).cls)+')</td><td class="c">'+fmt(st[x.w].score)+'</td><td class="c">'+(x.r?RESL[x.r]:'&nbsp;')+'</td><td class="c">'+fmt(st[x.b].score)+'</td><td class="c">'+pad(g.seed[x.b])+'</td><td>'+esc(P(x.b).name)+' ('+esc(P(x.b).cls)+')</td></tr>').join('')+'</tbody></table>'+
+      '<p class="note">Cột “Điểm” là điểm của VĐV trước vòng này. Kết quả ghi theo quân Trắng – quân Đen.</p>'+
       (r.bye?'<p class="note">Miễn đấu (được 1 điểm): '+pad(g.seed[r.bye])+' – '+esc(P(r.bye).name)+' ('+esc(P(r.bye).cls)+')</p>':'');
   }else{
     if(!g.rounds.length){toast('Bảng này chưa thi đấu.');return}
     const tb=TB[S.info.tb]||TB.A,done=g.rounds.filter(roundDone).length;
     title='BẢNG XẾP HẠNG';sub=gname(k)+' – sau vòng '+done;fn='Xep_hang_'+k;
-    body='<table><tr><th>Hạng</th><th>Mã</th><th>Họ và tên</th><th>Lớp</th>'+g.rounds.map((_,i)=>'<th>V'+(i+1)+'</th>').join('')+'<th>Điểm</th>'+tb.map(t=>'<th>'+TBL[t]+'</th>').join('')+'</tr>'+
-      standings(k).map(x=>'<tr><td class="c">'+x.rank+'</td><td class="c">'+pad(G(k).seed[x.p.id])+'</td><td>'+esc(x.p.name)+(x.p.out?' (rút)':'')+'</td><td class="c">'+esc(x.p.cls)+'</td>'+g.rounds.map((_,i)=>'<td class="c">'+esc(crossTxt(x.s.cross[i],k))+'</td>').join('')+'<td class="c"><b>'+fmt(x.s.score)+'</b></td>'+tb.map(t=>'<td class="c">'+fmt(x.s[t])+'</td>').join('')+'</tr>').join('')+'</table>'+
-      '<p class="note">Ký hiệu: “07T 1” = gặp VĐV mã 07, cầm quân Trắng, được 1 điểm; Đ = quân Đen; * = thắng/thua do vắng mặt; “Miễn 1” = miễn đấu được 1 điểm.</p>';
+    body='<table><thead><tr><th>Hạng</th><th>Mã</th><th>Họ và tên</th><th>Lớp</th>'+g.rounds.map((_,i)=>'<th>V'+(i+1)+'</th>').join('')+'<th>Điểm</th>'+tb.map(t=>'<th>'+TBL[t]+'</th>').join('')+'</tr></thead><tbody>'+
+      standings(k).map(x=>'<tr><td class="c">'+x.rank+'</td><td class="c">'+pad(G(k).seed[x.p.id])+'</td><td class="nw">'+esc(x.p.name)+(x.p.out?' (rút)':'')+'</td><td class="c nw">'+esc(x.p.cls)+'</td>'+g.rounds.map((_,i)=>'<td class="c nw">'+esc(crossTxt(x.s.cross[i],k))+'</td>').join('')+'<td class="c"><b>'+fmt(x.s.score)+'</b></td>'+tb.map(t=>'<td class="c">'+tbf(x,t)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+
+      '<p class="note">Ký hiệu: “07T 1” = gặp VĐV mã 07, cầm quân Trắng, được 1 điểm; Đ = quân Đen; * = thắng/thua do vắng mặt; “Miễn 1” = miễn đấu được 1 điểm. Chỉ số phụ xét lần lượt: '+tb.map(t=>TBL[t]).join(' → ')+'; “Đối đầu” chỉ tính khi các VĐV bằng nhau đã gặp nhau (– là không áp dụng).</p>';
   }
   offer(deacc(fn).replace(/[^a-z0-9_]+/gi,'_')+'.html',printDoc(title,sub,body,ui.tab==='stand'));
 }
 
 /* ---------- UI helpers ---------- */
 let toastT;
+function saveEdit(id){const p=P(id);if(!p){editId=null;render();return}
+  const n=document.getElementById('edName').value.trim().replace(/\s+/g,' '),c=document.getElementById('edCls').value.trim();
+  if(!n){toast('Chưa nhập họ tên.');document.getElementById('edName').focus();return}
+  if(!c||!gradeOf(c)){toast('Lớp phải thuộc '+lvl().short+', ví dụ '+lvl().eg+'.',5000);document.getElementById('edCls').focus();return}
+  const k0=keyOf(p),k1=keyOf({cls:c,sex:p.sex});
+  if(k1!==k0){toast('Lớp '+c+' thuộc bảng '+gname(k1)+', khác bảng '+gname(k0)+'. VĐV thay thế phải cùng bảng; nếu cần đổi bảng, xóa rồi thêm mới trước khi bốc thăm.',7000);document.getElementById('edCls').focus();return}
+  if(n===p.name&&c===p.cls){editId=null;render();return}
+  if(n!==p.name){p.hist=p.hist||[];p.hist.push({name:p.name,cls:p.cls,at:new Date().toISOString()})}
+  const old=p.name;p.name=n;p.cls=c;editId=null;save();render();
+  toast(n!==old?'Đã thay '+old+' bằng '+n+', giữ nguyên mã số.':'Đã sửa lớp của '+n+'.');
+}
 function toast(m,ms){const t=document.getElementById('toast');t.textContent=m;t.hidden=false;clearTimeout(toastT);toastT=setTimeout(()=>t.hidden=true,ms||3500)}
 function status(k){
   const n=playersIn(k).length,g=G(k);
@@ -639,7 +713,7 @@ function render(){
   if(document.activeElement!==s('sUnit'))s('sUnit').value=S.info.unit;
   if(document.activeElement!==s('sYear'))s('sYear').value=S.info.year;
   if(document.activeElement!==s('sRounds'))s('sRounds').value=S.info.rounds;
-  s('sTb').value=S.info.tb;s('sAvoid').checked=!!S.info.avoidClass;s('sLevel').value=S.info.level||'THCS';
+  s('sTb').value=S.info.tb;s('sAvoid').checked=!!S.info.avoidClass;if(document.activeElement!==s('sAvoidN'))s('sAvoidN').value=S.info.avoidRounds??3;s('sLevel').value=S.info.level||'THCS';
 }
 
 function viewPlayers(){
@@ -648,14 +722,17 @@ function viewPlayers(){
      '<textarea id="pasteBox" placeholder="Nguyễn Văn An&#9;'+GRADES[0]+'/1&#9;Nam&#10;Trần Thị Bình&#9;'+GRADES[GRADES.length-1]+'/3&#9;Nữ"></textarea>'+
      '<div class="row"><label class="field">Giới tính khi không có cột này<select id="defSex"><option>Nam</option><option>Nữ</option></select></label>'+
      '<button class="btn primary" data-act="addPaste">Thêm vào danh sách</button></div></div>'+
-     '<div style="display:grid;gap:12px;align-content:start"><div class="field">Hoặc nhập từ tệp Excel<label class="btn" for="xlsFile" style="text-align:center">Chọn tệp .xlsx / .xls / .csv</label><input type="file" id="xlsFile" accept=".xlsx,.xls,.csv" hidden></div>'+
-     '<p class="hint" style="margin:0">Dòng tiêu đề có thể có các cột “STT”, “Họ và tên”, “Lớp”, “Giới tính”. Khối được lấy từ chữ số đầu tiên trong cột Lớp (2/1, 4A2, 6/1, 8.3…). Các bảng đang dùng: '+BRS.map(blabel).join('; ')+'. Giới tính ghi “Nam” hoặc “Nữ”.</p>'+
+     '<div style="display:grid;gap:12px;align-content:start"><div class="field">Hoặc nhập từ tệp Excel<div class="row" style="flex-wrap:wrap"><button class="btn" data-act="tpl" style="flex:1">Tải file Excel mẫu</button><label class="btn primary" for="xlsFile" style="text-align:center;flex:1">Chọn tệp .xlsx / .xls / .csv</label></div><input type="file" id="xlsFile" accept=".xlsx,.xls,.csv" hidden></div>'+
+     '<p class="hint" style="margin:0">Cách nhanh nhất: tải file mẫu, điền Họ và tên · Lớp · Giới tính (mỗi VĐV một dòng), lưu lại rồi bấm “Chọn tệp”. Dòng tiêu đề có thể có các cột “STT”, “Họ và tên”, “Lớp”, “Giới tính”. Khối được lấy từ chữ số đầu tiên trong cột Lớp (2/1, 4A2, 6/1, 8.3…). Các bảng đang dùng: '+BRS.map(blabel).join('; ')+'. Giới tính ghi “Nam” hoặc “Nữ”.</p>'+
      '<div class="field">Thêm từng VĐV<div class="row"><label class="field">Họ tên<input id="oneName"></label><label class="field" style="max-width:90px;min-width:80px">Lớp<input id="oneCls" placeholder="VD: '+lvl().eg+'"></label><label class="field" style="max-width:90px;min-width:80px">Giới tính<select id="oneSex"><option>Nam</option><option>Nữ</option></select></label><button class="btn" data-act="addOne">Thêm</button></div></div></div></div>';
   GKEYS.forEach(k=>{const ps=playersIn(k);if(!ps.length)return;const g=G(k),lock=started(k);
     const list=drawn(k)?[...ps].sort((a,b)=>(g.seed[a.id]||999)-(g.seed[b.id]||999)):[...ps].sort((a,b)=>a.cls.localeCompare(b.cls,'vi',{numeric:true})||a.name.localeCompare(b.name,'vi'));
     h+='<div class="gtitle"><h3>'+gname(k)+' <span class="sub">· '+ps.length+' VĐV</span></h3>'+(lock?'<span class="pill live">Đang thi đấu – khóa danh sách</span>':'')+'</div>';
     h+='<div class="tbl-wrap"><table><thead><tr><th class="c">Mã số</th><th>Họ và tên</th><th>Lớp</th><th></th></tr></thead><tbody>'+
-      list.map(p=>'<tr><td class="c">'+(g.seed[p.id]?'<span class="seed">'+pad(g.seed[p.id])+'</span>':'<span class="pcls">—</span>')+'</td><td class="pname">'+esc(p.name)+'</td><td>'+esc(p.cls)+'</td><td class="c">'+(lock?'':'<button class="iconbtn" data-act="delP" data-id="'+p.id+'" aria-label="Xóa '+esc(p.name)+'">Xóa</button>')+'</td></tr>').join('')+'</tbody></table></div>';
+      list.map(p=>{const sd='<td class="c">'+(g.seed[p.id]?'<span class="seed">'+pad(g.seed[p.id])+'</span>':'<span class="pcls">—</span>')+'</td>';
+        if(editId===p.id)return '<tr class="editing">'+sd+'<td><input id="edName" value="'+esc(p.name)+'" aria-label="Họ và tên mới"></td><td><input id="edCls" value="'+esc(p.cls)+'" aria-label="Lớp" style="max-width:80px"></td><td class="c" style="white-space:nowrap"><button class="btn primary sm" data-act="edSave" data-id="'+p.id+'">Lưu</button> <button class="btn sm" data-act="edCancel">Hủy</button></td></tr>'+
+          (lock?'<tr class="editing"><td></td><td colspan="3" class="hint" style="margin:0">Bảng đã thi đấu '+g.rounds.length+' ván. VĐV thay thế giữ mã số '+pad(g.seed[p.id])+' và nhận luôn điểm các ván đã đấu của vị trí này. Chỉ nên thay người trước ván 1.</td></tr>':'');
+        return '<tr>'+sd+'<td class="pname">'+esc(p.name)+(p.hist&&p.hist.length?'<div class="pcls">Thay cho '+p.hist.map(h=>esc(h.name)).join(', ')+'</div>':'')+'</td><td>'+esc(p.cls)+'</td><td class="c" style="white-space:nowrap"><button class="iconbtn edit" data-act="edP" data-id="'+p.id+'" aria-label="Sửa '+esc(p.name)+'">Sửa</button>'+(lock?'':'<button class="iconbtn" data-act="delP" data-id="'+p.id+'" aria-label="Xóa '+esc(p.name)+'">Xóa</button>')+'</td></tr>'}).join('')+'</tbody></table></div>';
   });
   if(!S.players.length)h+='<p class="note">Chưa có vận động viên. Dán danh sách vào ô bên trên hoặc chọn tệp Excel để bắt đầu.</p>';
   return h+'</section>';
@@ -694,16 +771,18 @@ function resButtons(k,ri,i,cur){
 }
 function tabRound(k,ri){
   const g=G(k),r=g.rounds[ri],st=stats(k,ri),last=ri===g.rounds.length-1,R=g.rounds.length;
-  const doneN=r.pairs.filter(x=>x.r).length;
-  let h='<div class="actions" style="justify-content:space-between"><div class="sub">Vòng '+(ri+1)+' · '+r.pairs.length+' bàn · đã nhập <b class="mono">'+doneN+'/'+r.pairs.length+'</b> kết quả'+(last?'':' · đã khóa')+'</div><div class="actions">';
+  const doneN=r.pairs.filter(x=>x.r).length,fix=!last&&fixR&&fixR.k===k&&fixR.ri===ri,edit=last||fix;
+  let h='<div class="actions" style="justify-content:space-between"><div class="sub">Vòng '+(ri+1)+' · '+r.pairs.length+' bàn · đã nhập <b class="mono">'+doneN+'/'+r.pairs.length+'</b> kết quả'+(last?'':fix?' · <b>đang sửa kết quả</b>':' · đã khóa')+'</div><div class="actions">';
+  if(!last)h+=fix?'<button class="btn primary" data-act="fixOff">Xong, khóa lại vòng '+(ri+1)+'</button>':'<button class="btn" data-act="fixOn" data-ri="'+ri+'">Sửa kết quả vòng '+(ri+1)+'</button>';
   if(last){
     if(roundDone(r)&&R<S.info.rounds)h+='<button class="btn primary" data-act="pair">Ghép cặp vòng '+(R+1)+'</button>';
     h+='<button class="btn danger" data-act="unpair" data-confirm>Hủy ghép cặp vòng '+(ri+1)+'</button>';
   }
   h+='</div></div>';
+  if(fix)h+='<p class="note">Bấm vào kết quả đúng của bàn cần sửa. Điểm và bảng xếp hạng tự tính lại. Các cặp đã ghép ở vòng sau giữ nguyên (theo luật, sửa kết quả không ghép lại các vòng đã đấu).</p>';
   if(last&&roundDone(r)&&R>=S.info.rounds)h+='<p class="note">Đã nhập đủ kết quả ván cuối. Xem tab “Xếp hạng” để có kết quả chung cuộc.</p>';
   h+='<div class="tbl-wrap"><table><thead><tr><th class="c">Bàn</th><th>Quân Trắng</th><th class="c">Kết quả</th><th style="text-align:right">Quân Đen</th></tr></thead><tbody>'+
-    r.pairs.map((x,i)=>'<tr><td class="c num"><b>'+(i+1)+'</b></td><td>'+pcell(x.w,k,st,'w')+'</td><td class="res">'+(last?resButtons(k,ri,i,x.r):(x.r?'<span class="restext">'+RESL[x.r]+'</span>':'<span class="pending">chưa có</span>'))+'</td><td>'+pcell(x.b,k,st,'b')+'</td></tr>').join('')+
+    r.pairs.map((x,i)=>'<tr><td class="c num"><b>'+(i+1)+'</b></td><td>'+pcell(x.w,k,st,'w')+'</td><td class="res">'+(edit?resButtons(k,ri,i,x.r):(x.r?'<span class="restext">'+RESL[x.r]+'</span>':'<span class="pending">chưa có</span>'))+'</td><td>'+pcell(x.b,k,st,'b')+'</td></tr>').join('')+
     (r.bye?'<tr><td class="c pcls">—</td><td colspan="3"><span class="seed">'+pad(g.seed[r.bye])+'</span> <span class="pname">'+esc(P(r.bye).name)+'</span> <span class="pcls">'+esc(P(r.bye).cls)+'</span> · miễn đấu, được 1 điểm</td></tr>':'')+
     '</tbody></table></div>';
   if(last)h+='<p class="hint" style="margin:0">“+/−” và “−/+” dùng khi một bên vắng mặt. Có thể sửa kết quả của vòng đang đấu; các vòng trước bị khóa sau khi đã ghép vòng mới.</p>';
@@ -717,7 +796,7 @@ function tabStand(k){
   h+='<div class="tbl-wrap"><table><thead><tr><th class="c">Hạng</th><th class="c">Mã</th><th>Họ và tên</th><th>Lớp</th>'+g.rounds.map((_,i)=>'<th class="c">V'+(i+1)+'</th>').join('')+'<th class="c">Điểm</th>'+tb.map(t=>'<th class="c">'+TBL[t]+'</th>').join('')+'<th></th></tr></thead><tbody>'+
     rows.map(x=>'<tr'+(x.p.out?' class="out"':'')+'><td class="c"><span class="rank'+(x.rank===1&&done?' r1':'')+'">'+x.rank+'</span></td><td class="c"><span class="seed">'+pad(g.seed[x.p.id])+'</span></td><td class="pname">'+esc(x.p.name)+(x.p.out?' <span class="pill warn">Đã rút</span>':'')+'</td><td>'+esc(x.p.cls)+'</td>'+
       g.rounds.map((_,i)=>{const c=x.s.cross[i];const t=crossTxt(c,k);const cl=!c||c.v===null?'':c.v===1?'v1':c.v===0?'v0':'vh';return'<td class="c cross"><span class="'+cl+'">'+esc(t||'·')+'</span></td>'}).join('')+
-      '<td class="c"><span class="score">'+fmt(x.s.score)+'</span></td>'+tb.map(t=>'<td class="c num">'+fmt(x.s[t])+'</td>').join('')+
+      '<td class="c"><span class="score">'+fmt(x.s.score)+'</span></td>'+tb.map(t=>'<td class="c num">'+tbf(x,t)+'</td>').join('')+
       '<td class="c"><button class="iconbtn" data-act="toggleOut" data-id="'+x.p.id+'">'+(x.p.out?'Cho thi đấu lại':'Rút khỏi giải')+'</button></td></tr>').join('')+'</tbody></table></div>';
   h+='<p class="hint" style="margin:0">Ký hiệu ô vòng: “07T 1” = gặp VĐV mã 07, cầm quân Trắng, được 1 điểm; Đ = quân Đen; * = thắng/thua do vắng mặt; “Miễn 1” = miễn đấu được 1 điểm. VĐV “Rút khỏi giải” không được ghép cặp ở các vòng sau.</p>';
   return h;
@@ -777,13 +856,22 @@ document.addEventListener('click',e=>{
     case 'quickDraw':applyDraw(k,shuffle(playersIn(k).map(p=>p.id)));save();render();toast('Đã bốc thăm mã số cho bảng '+gname(k)+'.');break;
     case 'pair':{const r=pairNext(k);if(r.err){toast(r.err);break}ui.tab='r';ui.ri=null;save();render();toast(r.warn||('Đã ghép cặp vòng '+G(k).rounds.length+'.'),r.warn?6000:3000);break}
     case 'unpair':{G(k).rounds.pop();ui.ri=null;if(!G(k).rounds.length)ui.tab='draw';save();render();toast('Đã hủy ghép cặp.');break}
-    case 'res':{const r=G(k).rounds[+b.dataset.ri],x=r.pairs[+b.dataset.i];x.r=x.r===b.dataset.v?'':b.dataset.v;save();render();break}
+    case 'res':{const ri=+b.dataset.ri,g=G(k),r=g.rounds[ri],x=r.pairs[+b.dataset.i],old=x.r;
+      if(ri<g.rounds.length-1){if(!(fixR&&fixR.k===k&&fixR.ri===ri))break;if(old===b.dataset.v)break;
+        x.r=b.dataset.v;x.fix=(x.fix||[]).concat({from:old,to:x.r,at:new Date().toISOString()});save();render();toast('Đã sửa kết quả bàn '+(+b.dataset.i+1)+' vòng '+(ri+1)+': '+(RESL[old]||'chưa có')+' → '+RESL[x.r]+'.');break}
+      x.r=old===b.dataset.v?'':b.dataset.v;save();render();break}
+    case 'fixOn':fixR={k,ri:+b.dataset.ri};render();break;
+    case 'fixOff':fixR=null;render();toast('Đã khóa lại vòng đấu.');break;
     case 'toggleOut':{const p=P(b.dataset.id);p.out=!p.out;save();render();break}
+    case 'edP':editId=b.dataset.id;render();setTimeout(()=>{const e=document.getElementById('edName');if(e){e.focus();e.select()}},0);break;
+    case 'edCancel':editId=null;render();break;
+    case 'edSave':saveEdit(b.dataset.id);break;
     case 'delP':{const p=P(b.dataset.id);if(p&&started(keyOf(p))){toast('Bảng đã bắt đầu thi đấu, không xóa được VĐV.');break}S.players=S.players.filter(q=>q.id!==b.dataset.id);save();render();break}
     case 'addPaste':{const t=document.getElementById('pasteBox').value;const list=parseRows(textToRows(t),document.getElementById('defSex').value);if(!list.length){toast('Chưa có dòng nào hợp lệ để thêm.');break}addPlayers(list);break}
     case 'addOne':{const n=document.getElementById('oneName').value.trim(),c=document.getElementById('oneCls').value.trim();if(!n||!c){const e=document.getElementById(n?'oneCls':'oneName');toast(n?'Chưa nhập lớp. Gõ lớp vào ô “Lớp”, ví dụ 6/1.':'Chưa nhập họ tên.');e.focus();break}
       if(!gradeOf(c)){toast('Lớp phải thuộc '+lvl().short+', ví dụ '+lvl().eg+'. Muốn nhập khối khác, chọn lại ô “Cấp học” phía trên.',6000);document.getElementById('oneCls').focus();break}addPlayers([{name:n.replace(/\s+/g,' '),cls:c,sex:document.getElementById('oneSex').value}]);break}
     case 'xlsx':exportXlsx();break;
+    case 'tpl':exportTemplate();break;
     case 'print':exportPrint();break;
     case 'backup':offer('Saoluu_Co_vua_HKPD.json',JSON.stringify(S,null,1));break;
     case 'wipe':{const info=S.info;S=blank();S.info=info;ui={view:'players',gkey:GKEYS[0],tab:'draw',ri:null};save();render();toast('Đã xóa toàn bộ dữ liệu.');break}
@@ -794,6 +882,7 @@ document.addEventListener('click',e=>{
   }
 });
 document.addEventListener('keydown',e=>{
+  if(editId&&(e.target.id==='edName'||e.target.id==='edCls')){if(e.key==='Enter'){e.preventDefault();saveEdit(editId)}else if(e.key==='Escape'){editId=null;render()}return}
   if(document.getElementById('ov').hidden)return;
   if(e.key===' '&&!(e.target.closest&&e.target.closest('button'))){e.preventDefault();ovNext()}
   else if(e.key===' '&&e.target.id==='ovNext'){e.preventDefault();ovNext()}
@@ -810,13 +899,14 @@ document.addEventListener('change',async e=>{
     t.value='';
   }
   if(t.id==='restoreFile'&&t.files[0]){
-    try{const s=JSON.parse(await t.files[0].text());if(!s||s.v!==1||!Array.isArray(s.players))throw 0;if(!s.info||!LEVELS[s.info.level])(s.info=s.info||{}).level='THCS';S=s;setLevel(S.info.level);if(!GKEYS.includes(ui.gkey)){ui.gkey=GKEYS[0];ui.tab='draw';ui.ri=null}save();render();toast('Đã khôi phục dữ liệu từ bản sao lưu.')}
+    try{const s=JSON.parse(await t.files[0].text());if(!s||s.v!==1||!Array.isArray(s.players))throw 0;if(!s.info||!LEVELS[s.info.level])(s.info=s.info||{}).level='THCS';if(!s.info.tbv){s.info.tb='C';s.info.avoidRounds=s.info.avoidRounds??3;s.info.tbv=2}S=s;setLevel(S.info.level);if(!GKEYS.includes(ui.gkey)){ui.gkey=GKEYS[0];ui.tab='draw';ui.ri=null}save();render();toast('Đã khôi phục dữ liệu từ bản sao lưu.')}
     catch(err){toast('Tệp này không phải bản sao lưu hợp lệ.')}
     t.value='';
   }
   if(t.id==='sTb'){S.info.tb=t.value;save();render()}
   if(t.id==='sLevel'){if(!changeLevel(t.value))t.value=S.info.level||'THCS'}
   if(t.id==='sAvoid'){S.info.avoidClass=t.checked;save()}
+  if(t.id==='sAvoidN'){let v=Math.round(+t.value||3);v=Math.min(11,Math.max(1,v));S.info.avoidRounds=v;t.value=v;save()}
   if(t.id==='sRounds'){let v=Math.round(+t.value||5);const maxPlayed=Math.max(0,...GKEYS.map(k=>G(k).rounds.length));v=Math.min(11,Math.max(1,maxPlayed,v));S.info.rounds=v;t.value=v;save();render()}
 });
 document.addEventListener('input',e=>{
